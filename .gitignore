@@ -1,0 +1,14 @@
+bin/
+obj/
+artifacts/
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.log
+*.zip
+samples-*/
+shelf.json*
+collections.json*
+HANDOFF.md

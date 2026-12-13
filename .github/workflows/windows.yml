@@ -1,0 +1,19 @@
+name: Windows
+on: [push, pull_request]
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - run: dotnet build Setledge.slnx -c Release
+      - run: dotnet test Setledge.slnx -c Release --no-build
+      - run: dotnet run --project tools/NativeDragSmoke -c Release --no-build
+      - run: ./Publish.ps1 -OutputDirectory ./artifacts/compact -FrameworkDependent

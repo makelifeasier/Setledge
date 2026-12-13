@@ -1,0 +1,7 @@
+<Solution>
+  <Project Path="src/Setledge/Setledge.csproj" />
+  <Project Path="tests/Setledge.Tests/Setledge.Tests.csproj" />
+  <Project Path="tools/NativeDragSmoke/NativeDragSmoke.csproj" />
+  <Project Path="tools/ShelfUiProbe/ShelfUiProbe.csproj" />
+  <Project Path="tools/StageBenchmark/StageBenchmark.csproj" />
+</Solution>
