@@ -1,5 +1,7 @@
 # Setledge for Windows
 
+[简体中文](README.md) · [Leave a message](https://github.com/makelifeasier/Setledge/discussions/1)
+
 Setledge is a Windows 10/11 x64 workspace for temporary transfers, saved shortcuts, and named collections of files, text, and images.
 
 1. Extract the entire portable ZIP and run **Setledge.exe**. The self-contained ZIP includes the desktop runtime. The smaller runtime-required ZIP uses .NET 10 Desktop Runtime x64.

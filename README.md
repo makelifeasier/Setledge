@@ -2,7 +2,7 @@
 
 把选中的文字、截图和文件拖到屏幕边缘，切换窗口，再拖到需要它们的地方。
 
-[下载 Windows x64 便携版](https://github.com/makelifeasier/Setledge/releases/latest/download/Setledge-2.3.0-win-x64-portable.zip) · [全部下载与校验值](https://github.com/makelifeasier/Setledge/releases/latest) · [English](README.en.md)
+[下载 Windows x64 便携版](https://github.com/makelifeasier/Setledge/releases/latest/download/Setledge-2.3.0-win-x64-portable.zip) · [全部下载与校验值](https://github.com/makelifeasier/Setledge/releases/latest) · [English](README.en.md) · [留言 / Feedback](https://github.com/makelifeasier/Setledge/discussions/1)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/shelf-Dark.png">
