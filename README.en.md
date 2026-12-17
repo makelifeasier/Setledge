@@ -1,8 +1,12 @@
-# Setledge for Windows
+# Setledge · Drop files now. Drag them into another app later.
 
 [简体中文](README.md) · [Leave a message](https://github.com/makelifeasier/Setledge/discussions/1) · [mklfesr@outlook.com](mailto:mklfesr@outlook.com)
 
-Setledge is a Windows 10/11 x64 workspace for temporary transfers, saved shortcuts, and named collections of files, text, and images.
+Drop a screenshot, a paragraph of text and a handful of files on the edge of your screen. Switch windows at your own pace, then drag each item where it belongs. Select several files together or pin a collection for tomorrow.
+
+[**Download the portable Windows 10/11 x64 ZIP**](https://github.com/makelifeasier/Setledge/releases/latest/download/Setledge-2.3.0-win-x64-portable.zip) · [Checksums and source](https://github.com/makelifeasier/Setledge/releases/latest)
+
+## Getting started
 
 1. Extract the entire portable ZIP and run **Setledge.exe**. The self-contained ZIP includes the desktop runtime. The smaller runtime-required ZIP uses .NET 10 Desktop Runtime x64.
 2. Start a drag to reveal **Drop here** at the screen edge. Drop immediately to stage the item, or hold over the strip to open the full shelf. Click the quiet edge tab to open the full shelf. While dragging, the strip keeps accepting the drop after the shelf expands, until you move off the strip. The panel fades in place so its drop area stays under the pointer. **Ctrl+Shift+Y** opens it from the keyboard. When another program already owns that shortcut, Setledge tries **Ctrl+Shift+U**. The tray icon also opens it.

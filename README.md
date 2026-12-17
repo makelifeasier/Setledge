@@ -1,8 +1,10 @@
-# Setledge
+# Setledge｜拖文件时先松手，切好窗口再接着拖
 
-把选中的文字、截图和文件拖到屏幕边缘，切换窗口，再拖到需要它们的地方。
+**把文件拖到屏幕边缘就能松手。** 打开目标窗口，再把文件一起拖进去。网页上选中的一段文字、刚截的图也能暂存，常用资料可以按组固定，重启后继续用。
 
-[下载 Windows x64 便携版](https://github.com/makelifeasier/Setledge/releases/latest/download/Setledge-2.3.0-win-x64-portable.zip) · [全部下载与校验值](https://github.com/makelifeasier/Setledge/releases/latest) · [English](README.en.md) · [留言 / Feedback](https://github.com/makelifeasier/Setledge/discussions/1) · [mklfesr@outlook.com](mailto:mklfesr@outlook.com)
+Windows 10 / 11 x64 便携版解压即用。按 **Ctrl + Shift + Y** 随时唤出浮窗。
+
+[**下载 Windows x64 便携版**](https://github.com/makelifeasier/Setledge/releases/latest/download/Setledge-2.3.0-win-x64-portable.zip) · [全部下载与校验值](https://github.com/makelifeasier/Setledge/releases/latest) · [English](README.en.md) · [留言 / Feedback](https://github.com/makelifeasier/Setledge/discussions/1) · [mklfesr@outlook.com](mailto:mklfesr@outlook.com)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/shelf-Dark.png">
