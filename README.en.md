@@ -1,6 +1,6 @@
 # Setledge for Windows
 
-[简体中文](README.md) · [Leave a message](https://github.com/makelifeasier/Setledge/discussions/1)
+[简体中文](README.md) · [Leave a message](https://github.com/makelifeasier/Setledge/discussions/1) · [mklfesr@outlook.com](mailto:mklfesr@outlook.com)
 
 Setledge is a Windows 10/11 x64 workspace for temporary transfers, saved shortcuts, and named collections of files, text, and images.
 
