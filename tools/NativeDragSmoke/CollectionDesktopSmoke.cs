@@ -29,10 +29,36 @@ internal sealed partial class DesktopSmoke
             {
                 var item = items[index];
                 string kind = item.Text is not null ? "Unicode text" : item.Png is not null ? "PNG" : "two native files";
-                await DropFixture(fixture, source, shelf, await ShortcutsDropPoint(shelf), item, "floating " + kind);
-                Program.Check(Same(item, ReadPinned(state)[index]), $"Floating shelf keeps {kind}");
-                await RetrieveFixture(shelf, RowCenter(ShortcutsList(shelf), index), fixture, destination, item, kind);
+                nint panel = index == 0
+                    ? await ControlMatching(shelf, (text, _) => text == "Files, text or images", "single empty drop area")
+                    : ShelfList(shelf);
+                await DropFixture(fixture, source, shelf, Center(WindowRectangle(panel)), item, "floating " + kind);
+                var list = ShelfList(shelf);
+                Program.Check(ShelfLists(shelf).Length == 1 && ListCount(list) == index + 1 &&
+                    ReadPinned(state).Length == index, $"The same shelf stages {kind} without saving it");
+                await ClickRowPin(shelf, list, index);
+                Program.Check(ListCount(list) == index + 1 && Same(item, ReadPinned(state)[index]),
+                    $"Pinning {kind} persists the original native entry without a duplicate");
+                await RetrieveFixture(shelf, RowCenter(list, index), fixture, destination, item, kind);
             }
+            var unified = ShelfList(shelf);
+            await ClickRowPin(shelf, unified, 2);
+            Program.Check(ReadPinned(state).Length == 2 && ListCount(unified) == 3, "Unpin keeps the file batch in the same list");
+            // Deselect the row without clicking its content or touching the clipboard.
+            var bounds = WindowRectangle(unified);
+            await ClickPoint(shelf, new Point(bounds.Left + 20, bounds.Bottom - 20));
+            await ClickText(shelf, "Clear temporary items");
+            Program.Check(ListCount(unified) == 2 && ReadPinned(state).Length == 2 &&
+                paths.All(File.Exists), "Clearing removes only temporary entries and keeps original files");
+            await ClickText(shelf, "Undo delete");
+            Program.Check(ListCount(unified) == 3 && ReadPinned(state).Length == 2, "Undo restores the batch as temporary");
+            CloseIsolated(ref process);
+            process = await LaunchIsolated(profile.FullName, "--show");
+            shelf = FindShelfWindow(process.Id);
+            await WaitFor(() => IsWindowVisible(shelf), "Shelf visible after restart");
+            Program.Check(ShelfLists(shelf).Length == 1 && ListCount(ShelfList(shelf)) == 2 &&
+                Same(items[0], ReadPinned(state)[0]) && Same(items[1], ReadPinned(state)[1]),
+                "Only pinned entries return in the one list after restart");
         }
         catch
         {
@@ -47,6 +73,14 @@ internal sealed partial class DesktopSmoke
         }
     }
 
+    private static async Task ClickRowPin(nint shelf, nint list, int index)
+    {
+        // The add button is 32 logical pixels wide. Use it to locate the row action at the current DPI.
+        var scale = WindowRectangle(await FindPinButton(shelf)).Width / 32.0;
+        var point = new Point(WindowRectangle(list).Right - (int)Math.Round(47 * scale), RowCenter(list, index).Y);
+        await ClickPoint(shelf, point);
+    }
+
     private async Task ExerciseCollections(nint fixture, Point source, Point destination)
     {
         var profile = Directory.CreateTempSubdirectory("dropshelf-collections-smoke-");
@@ -59,6 +93,29 @@ internal sealed partial class DesktopSmoke
             string[] paths = CreateFiles(profile.FullName, "proposal.txt", "costs.txt", "brief.txt");
             process = await LaunchIsolated(profile.FullName, "--show");
             nint shelf = FindShelfWindow(process.Id);
+            await ClickText(shelf, "Keep open");
+            // A first drop should not require a name dialog. Try both entry points with an empty store.
+            foreach (bool useTab in new[] { true, false })
+            {
+                var start = await ControlMatching(shelf, (text, _) => text == "Collections", "empty Collections tab");
+                Point targetPoint = Center(WindowRectangle(start));
+                if (!useTab)
+                {
+                    await OpenCollections(shelf, process.Id);
+                    targetPoint = Center(WindowRectangle(shelf));
+                }
+                await DropFixture(fixture, source, shelf, targetPoint, new ShelfItem { Text = Program.Text },
+                    useTab ? "first drop on the Collections tab" : "first drop in an empty collection pane");
+                nint first = await ControlMatching(shelf, (_, kind) => kind.Contains("SysListView32"), "first collection list");
+                await WaitFor(() => ListCount(first) == 1, "First drop creates a session group");
+                Program.Check(!File.Exists(collectionState), "First drop does not persist private data without pinning");
+                await RetrieveFixture(shelf, RowCenter(first, 0), fixture, destination, new ShelfItem { Text = Program.Text },
+                    "first collection row");
+                CloseIsolated(ref process);
+                process = await LaunchIsolated(profile.FullName, "--show");
+                shelf = FindShelfWindow(process.Id);
+                await ClickText(shelf, "Keep open");
+            }
             nint collection = await OpenCollections(shelf, process.Id);
             const string name = "Field notes · 采集";
             await NewCollection(collection, process.Id, name);
@@ -75,7 +132,7 @@ internal sealed partial class DesktopSmoke
             for (int index = 0; index < slots.Length; index++)
             {
                 var slot = slots[index];
-                nint label = await ControlMatching(collection, (text, _) => text.StartsWith("Drop files, text, or images", StringComparison.Ordinal), "drop area");
+                nint label = await ControlMatching(collection, (text, _) => text.EndsWith("Drop here", StringComparison.Ordinal), "drop area");
                 await DropFixture(fixture, source, collection, Center(WindowRectangle(label)), slot.Item, "collection " + slot.Kind);
                 int expected = index + (index == 3 ? 2 : 1);
                 await WaitFor(() => ReadPinnedCollection(collectionState).Items.Count == expected, "Each collection drop saves distinct members");
@@ -87,7 +144,10 @@ internal sealed partial class DesktopSmoke
                 "Four OLE drops accumulate typed Unicode, PNG and three ordered file members in one pinned collection");
 
             nint list = await ControlMatching(collection, (_, windowClass) => windowClass.Contains("SysListView32", StringComparison.Ordinal), "collection item list");
-            await ClickPoint(collection, RowCenter(list, 4));
+            await CheckRowEditor(shelf, process.Id, RowCenter(list, 0));
+            Program.Check(ReadPinnedCollection(collectionState).Items[0].Text == Program.Text,
+                "Cancelling the collection editor keeps the original Unicode text");
+            await SelectLastRow(list);
             await ClickText(collection, "Move up");
             string[] reordered = [paths[0], paths[2], paths[1]];
             Program.Check(ReadPinnedCollection(collectionState).Items.Skip(2).SelectMany(item => item.Paths).SequenceEqual(reordered),
@@ -96,24 +156,73 @@ internal sealed partial class DesktopSmoke
             nint batch = await ControlMatching(collection, (text, _) => text == "Files", "Files transfer button");
             await RetrieveFixture(collection, Center(WindowRectangle(batch)), fixture, destination,
                 new ShelfItem { Paths = reordered }, "ordered native collection file batch");
+            SendMessageTimeout(list, 0x0100, (nint)Keys.Home, 0, 2, 200, out _);
+            await Task.Delay(100);
             await RetrieveFixture(collection, RowCenter(list, 0), fixture, destination, slots[0].Item, "Unicode collection member");
             await RetrieveFixture(collection, RowCenter(list, 1), fixture, destination, slots[1].Item, "PNG collection member");
 
-            await ClickPoint(collection, RowCenter(list, 4));
+            await SelectLastRow(list);
             await ClickText(collection, "Remove item");
             Program.Check(File.Exists(paths[1]) && ReadPinnedCollection(collectionState).Items.Count == 4,
                 "Removing a collection entry leaves its original file");
+            await ClickText(collection, "Undo removal");
+            Program.Check(ReadPinnedCollection(collectionState).Items.Skip(2).SelectMany(item => item.Paths).SequenceEqual(reordered),
+                "Undo restores the pinned file in its original order");
+            await ClickText(collection, "Remove item");
 
+            SendMessageTimeout(list, 0x0100, (nint)Keys.Home, 0, 2, 200, out _);
+            await Task.Delay(100);
+            nint shelfTab = await ControlMatching(shelf, (text, _) => text == "Shelf", "Shelf tab");
+            await DragWithinWindow(shelf, RowCenter(list, 0), Center(WindowRectangle(shelfTab)));
+            await WaitFor(() => !IsWindowVisible(list), "Collection item dropped onto Shelf tab");
+            nint temporary = await ControlMatching(shelf, (_, kind) => kind.Contains("SysListView32"), "temporary list");
+            Program.Check(ListCount(temporary) == 1, "Dropping on Shelf adds one item and selects that page");
+            await RetrieveFixture(shelf, RowCenter(temporary, 0), fixture, destination, slots[0].Item, "text transferred between tabs");
+
+            nint collectionTab = await ControlMatching(shelf, (text, _) => text == "Collections", "Collections tab");
+            await DragWithinWindow(shelf, RowCenter(temporary, 0), Center(WindowRectangle(collectionTab)));
+            await WaitFor(() => IsWindowVisible(list) && ListCount(list) == 5, "Shelf item dropped onto Collections tab");
+            Program.Check(ReadPinnedCollection(collectionState).Items.Last().Text == Program.Text,
+                "In-app drag from Shelf to Collections preserves exact Unicode text");
             await NewCollection(collection, process.Id, "Temporary scratch");
+            nint switcher = await ControlMatching(shelf, (_, kind) => kind.Contains("COMBOBOX", StringComparison.OrdinalIgnoreCase), "group picker");
+            await ClickPoint(shelf, Center(WindowRectangle(switcher)));
+            Program.Check(ControlMessage(switcher, 0x0157) != 0, "Collection picker opens on a real click");
+            SendMessageTimeout(switcher, 0x014F, 0, 0, 2, 200, out _);
+            SendMessageTimeout(switcher, 0x0100, (nint)Keys.Home, 0, 2, 200, out _);
+            await WaitFor(() => ListCount(list) == 5, "Changing group restores the original members");
             CloseIsolated(ref process);
-            process = await LaunchIsolated(profile.FullName, "--show");
+            process = await LaunchIsolated(profile.FullName, "--show", "--watch");
             shelf = FindShelfWindow(process.Id);
+            await ClickText(shelf, "Keep open");
             collection = await OpenCollections(shelf, process.Id);
             nint picker = await ControlMatching(collection, (_, kind) => kind.Contains("COMBOBOX", StringComparison.OrdinalIgnoreCase),
                 "collection picker");
             nint count = ControlMessage(picker, 0x0146); // CB_GETCOUNT
             Program.Check(count == 1 && ReadPinnedCollection(collectionState).Name == name,
                 "Pinned collection reloads through the UI and the temporary collection does not");
+
+            var narrow = WindowRectangle(shelf);
+            var grip = new Point(narrow.Right - 3, narrow.Top + narrow.Height / 2);
+            await WindowGesture(shelf, grip, new Point(grip.X + narrow.Width, grip.Y));
+            var wide = WindowRectangle(shelf);
+            nint groupRows = await ControlMatching(shelf, (_, kind) => kind.Contains("SysListView32"), "collection list after widening");
+            var title = await FindPinButton(shelf);
+            Program.Check(IsWindowVisible(title) && IsWindowVisible(groupRows) &&
+                WindowRectangle(title).Right < WindowRectangle(groupRows).Left, "Widening reveals Shelf and Collections side by side");
+            await DragWithinWindow(shelf, RowCenter(groupRows, 1), Center(WindowRectangle(title)));
+            await WaitFor(() => ReadPinned(state).Length == 1, "Cross-pane drag from collection to the pin target");
+            Program.Check(Program.IsFixtureImage(ReadPinned(state).Single().Png), "Cross-pane PNG keeps native pixels");
+            nint target = await ControlMatching(shelf, (text, _) => text.EndsWith("Drop here", StringComparison.Ordinal), "collection drop zone");
+            var shortcut = ShelfList(shelf);
+            Program.Check(shortcut != groupRows && IsWindowVisible(shortcut) && ListCount(shortcut) == 1 &&
+                WindowRectangle(shortcut).Left < WindowRectangle(groupRows).Left, "The return drag starts in the left shelf list");
+            await DragWithinWindow(shelf, RowCenter(shortcut, 0), Center(WindowRectangle(target)));
+            await WaitFor(() => ReadPinnedCollection(collectionState).Items.Count == 6, "Cross-pane drag from the shelf to the collection");
+            Program.Check(Program.IsFixtureImage(ReadPinnedCollection(collectionState).Items.Last().Png),
+                "Wide in-window return drag preserves PNG with detection enabled");
+            await WindowGesture(shelf, new Point(wide.Right - 3, grip.Y), grip);
+            Program.Check(IsWindowVisible(picker) != IsWindowVisible(title), "Narrowing returns to one page without closing the shelf");
         }
         catch
         {
@@ -161,47 +270,33 @@ internal sealed partial class DesktopSmoke
     private static async Task<nint> OpenCollections(nint shelf, int process)
     {
         SetForegroundWindow(shelf);
-        nint button = await ControlMatching(shelf, (text, _) => text == "Collections", "Collections");
-        Point at = Center(WindowRectangle(button));
-        Move(at);
-        await Task.Delay(75);
-        nint hit = WindowFromPoint(Cursor.Position);
-        var hitText = new StringBuilder(128);
-        var hitClass = new StringBuilder(128);
-        SendMessageTimeout(hit, 0x000D, hitText.Capacity, hitText, 2, 200, out _);
-        GetClassName(hit, hitClass, hitClass.Capacity);
-        Console.WriteLine($"Collection button {button:X} hit {hit:X}; shelf {shelf:X}; button={WindowRectangle(button)} hitBounds={WindowRectangle(hit)} hitText={hitText} hitClass={hitClass} cursor={Cursor.Position}; foreground={GetForegroundWindow():X}");
-        await ClickPoint(shelf, at);
-        nint collection = 0;
-        if (hit != button)
+        var initial = WindowRectangle(shelf);
+        await ClickText(shelf, "Collections");
+
+        nint create = await ControlMatching(shelf, (text, _) => text == "New collection", "inline Collections");
+        Program.Check(GetAncestor(create, 2) == shelf && FindOwnedWindow(process, IsCollectionsTitle) == 0 &&
+            WindowRectangle(shelf) == initial, "Collections opens in the original shelf without changing its bounds");
+        return shelf;
+    }
+
+    private static async Task DragWithinWindow(nint window, Point from, Point to)
+    {
+        SetForegroundWindow(window);
+        await BeginDrag(from, 20, window);
+        await MoveAcross(Cursor.Position, to);
+        await Task.Delay(90);
+        ReleaseAt(window, from);
+    }
+
+    private static async Task SelectLastRow(nint list)
+    {
+        // A plain mouse click copies. Drive the isolated list by keyboard to preserve the user's clipboard.
+        SendMessageTimeout(list, 0x0100, (nint)Keys.End, 0, 2, 200, out _);
+        await WaitFor(() =>
         {
-            var directResult = ControlMessage(button, 0x00F5); // BM_CLICK, diagnostic only.
-            await Task.Delay(300);
-            var opened = FindOwnedWindow(process, IsCollectionsTitle);
-            if (opened != 0)
-                throw new InvalidOperationException($"Physical button click is obscured. Diagnostic BM_CLICK({directResult}) opened HWND {opened:X}.");
-        }
-        try
-        {
-            await WaitFor(() => (collection = FindOwnedWindow(process, IsCollectionsTitle)) != 0 &&
-                IsWindowVisible(collection), "Open modeless Collections window");
-        }
-        catch (TimeoutException)
-        {
-            EnumWindows((candidate, _) =>
-            {
-                GetWindowThreadProcessId(candidate, out var owner);
-                if (owner == (uint)process)
-                {
-                    var title = new StringBuilder(128);
-                    GetWindowText(candidate, title, title.Capacity);
-                    Console.WriteLine($"Candidate HWND {candidate:X} visible={IsWindowVisible(candidate)} title={title}");
-                }
-                return true;
-            }, 0);
-            throw;
-        }
-        return collection;
+            SendMessageTimeout(list, 0x100C, -1, 2, 2, 200, out var selected);
+            return (int)selected == ListCount(list) - 1;
+        }, "Keyboard selects the final collection row");
     }
 
     private static async Task NewCollection(nint collection, int process, string name)
@@ -235,6 +330,7 @@ internal sealed partial class DesktopSmoke
     {
         Move(point);
         await Task.Delay(55);
+        if (!CursorIsOver(root)) await Task.Delay(200);
         if (!CursorIsOver(root))
         {
             nint hit = WindowFromPoint(Cursor.Position);

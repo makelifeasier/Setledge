@@ -174,7 +174,7 @@ internal sealed partial class DesktopSmoke
                 await WaitFor(() => IsWindowVisible(window), "Open shelf to inspect the directly staged item");
                 await WaitFor(() => !IsWindowVisible(rail) && Math.Abs(WindowRectangle(window).Left - area.Left) <= 2,
                     "Flush dock is the only visible edge surface once open");
-                temporary = ShelfLists(window)[^1];
+                temporary = ShelfList(window);
                 await WaitFor(() => ListCount(temporary) == index + 1, "Direct drop produces exactly one temporary shelf entry");
 
                 Point row = RowCenter(temporary, index);
@@ -236,7 +236,7 @@ internal sealed partial class DesktopSmoke
             Move(Center(WindowRectangle(rail)));
             await WaitFor(() => IsWindowVisible(window), "Dwell makes the full shelf visible");
             var firstVisible = opening.Elapsed.TotalMilliseconds;
-            var visibleDropTarget = await ShortcutsDropPoint(window);
+            var visibleDropTarget = await PinDropPoint(window);
             Move(visibleDropTarget);
             await WaitFor(() => !IsWindowVisible(rail) && Math.Abs(WindowRectangle(window).Left - area.Left) <= 2,
                 "Moving inward hands the gesture off to the flush panel");
@@ -263,7 +263,7 @@ internal sealed partial class DesktopSmoke
             await WaitFor(() => !_effects.IsEmpty, "Escape cancels the dwell drag");
             ReleaseMouse();
             Program.Check(_effects.TryDequeue(out var canceled) && canceled == DragDropEffects.None &&
-                ListCount(temporary) == fixtures.Length + 1 && ReadPinned(state).SingleOrDefault()?.Text == dwellPayload,
+                ListCount(temporary) == fixtures.Length + 2 && ReadPinned(state).SingleOrDefault()?.Text == dwellPayload,
                 "Dwell expands the shelf and Escape does not stage the payload");
             await WaitFor(() => IsWindowVisible(rail) && !IsWindowVisible(window), "Escape eventually restores only the dormant rail");
 
@@ -291,20 +291,10 @@ internal sealed partial class DesktopSmoke
             shelf = await LaunchIsolated(profile.FullName, "--show");
             nint window = FindShelfWindow(shelf.Id);
             await WaitFor(() => IsWindowVisible(window), "Shelf opens for row interactions");
-            await FindShortcutsHeading(window);
+            await FindPinButton(window);
             await Task.Delay(150);
-            var textRow = RowCenter(ShortcutsList(window), 0);
-            SetCursorPos(textRow.X, textRow.Y);
-            await Task.Delay(35);
-            Program.Check(CursorIsOver(window), "Pinned row is the actual pointer target before right-click");
-            SendMouse(8); // Right mouse button down.
-            await Task.Delay(25);
-            SendMouse(16); // Right mouse button up.
-            nint editor = 0;
-            await WaitFor(() => (editor = FindOwnedWindow(shelf.Id, title => title == "Edit shelf item")) != 0 &&
-                IsWindowVisible(editor), "Right-click opens the Unicode row editor");
-            Program.Check(PostMessage(editor, 0x0010, 0, 0), "The real row right-click opens the editor and can cancel without changes");
-            await WaitFor(() => !IsWindowVisible(editor), "Closing the editor cancels changes");
+            var textRow = RowCenter(ShelfList(window), 0);
+            await CheckRowEditor(window, shelf.Id, textRow);
 
             SetCursorPos(retreat.X, retreat.Y);
             await Task.Delay(50);
@@ -403,6 +393,21 @@ internal sealed partial class DesktopSmoke
         }
         finally { ReleaseMouse(); }
         await Task.Delay(150);
+    }
+
+    private static async Task CheckRowEditor(nint window, int process, Point textRow)
+    {
+        SetCursorPos(textRow.X, textRow.Y);
+        await Task.Delay(35);
+        Program.Check(CursorIsOver(window), "Row is the actual pointer target before right-click");
+        SendMouse(8); // Right mouse button down.
+        await Task.Delay(25);
+        SendMouse(16); // Right mouse button up.
+        nint editor = 0;
+        await WaitFor(() => (editor = FindOwnedWindow(process, title => title == "Edit shelf item")) != 0 &&
+            IsWindowVisible(editor), "Right-click opens the Unicode row editor");
+        Program.Check(PostMessage(editor, 0x0010, 0, 0), "The real row right-click opens the editor and can cancel without changes");
+        await WaitFor(() => !IsWindowVisible(editor), "Closing the editor cancels changes");
     }
 
     private static async Task ExerciseResize(nint window, string name, int x, int y, bool grow)

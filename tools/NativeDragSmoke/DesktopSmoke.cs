@@ -45,7 +45,7 @@ internal sealed partial class DesktopSmoke : ApplicationContext
         _fixtureWindow.Text = "DropShelf test fixtures";
         _fixtureWindow.StartPosition = FormStartPosition.Manual;
         var fixtureX = area.Left + (area.Width - 260) / 2;
-        var fixtureY = collections ? area.Bottom - 225 : area.Top + (area.Height - 200) / 2;
+        var fixtureY = collections || motion ? area.Bottom - 225 : area.Top + (area.Height - 200) / 2;
         _fixtureWindow.TopMost = collections || edge || motion;
         _fixtureWindow.Bounds = new Rectangle(fixtureX, fixtureY, 260, 200);
         _fixtureWindow.Controls.Add(_destination);
@@ -141,7 +141,7 @@ internal sealed partial class DesktopSmoke : ApplicationContext
             await WaitFor(() => Volatile.Read(ref _startedDrags) > 0, "Fixture source begins a native OLE drag");
             await RevealFromDrag(window, rail, dormantWidth);
             var openFrames = openCapture is null ? null : await openCapture;
-            var heading = await FindShortcutsHeading(window);
+            var heading = await FindPinButton(window);
             Point center = Center(WindowRectangle(heading));
             await MoveAcross(Cursor.Position, center);
             await Task.Delay(180);
@@ -185,7 +185,7 @@ internal sealed partial class DesktopSmoke : ApplicationContext
                 {
                     await BeginDrag(source, 9, fixtureWindow);
                     await RevealFromDrag(window, rail, dormantWidth);
-                    center = await ShortcutsDropPoint(window);
+                    center = await PinDropPoint(window);
                     await MoveAcross(Cursor.Position, center);
                     await Task.Delay(100);
                     ReleaseAt(window, source);
@@ -199,7 +199,7 @@ internal sealed partial class DesktopSmoke : ApplicationContext
 
                 PostMessage(window, 0x8055, 0, 0);
                 await Task.Delay(170);
-                Point row = RowCenter(ShortcutsList(window), index);
+                Point row = RowCenter(ShelfList(window), index);
                 await BeginDrag(row, -24, window);
                 await MoveAcross(new Point(row.X - 24, row.Y), destination);
                 await Task.Delay(180);
@@ -260,7 +260,7 @@ internal sealed partial class DesktopSmoke : ApplicationContext
             await Task.Delay(300);
             PostMessage(shelf, 0x8055, 0, 0);
             await WaitFor(() => IsWindowVisible(shelf), "Reopen shelf for local browser fixture");
-            Point target = await ShortcutsDropPoint(shelf);
+            Point target = await PinDropPoint(shelf);
             Point origin = Center(WindowRectangle(browser));
             SetForegroundWindow(browser);
             int count = ReadPinned(stateFile).Length;
@@ -471,9 +471,11 @@ internal sealed partial class DesktopSmoke : ApplicationContext
     {
         if (!CursorIsOver(target))
         {
+            var point = Cursor.Position;
+            var other = GetAncestor(WindowFromPoint(point), 2);
             Move(retreat);
             ReleaseMouse();
-            throw new InvalidOperationException("The fixture drop target is obscured by another window.");
+            throw new InvalidOperationException($"Drop at {point} missed window {target:X} {WindowRectangle(target)}. Hit {other:X} {WindowRectangle(other)}.");
         }
 
         ReleaseMouse();
@@ -525,31 +527,13 @@ internal sealed partial class DesktopSmoke : ApplicationContext
         return found;
     }
 
-    private static async Task<Point> ShortcutsDropPoint(nint shelf) =>
-        Center(WindowRectangle(await FindShortcutsHeading(shelf)));
+    private static async Task<Point> PinDropPoint(nint shelf) =>
+        Center(WindowRectangle(await FindPinButton(shelf)));
 
-    private static async Task<nint> FindShortcutsHeading(nint shelf)
-    {
-        nint heading = 0;
-        await WaitFor(() =>
-        {
-            EnumChildWindows(shelf, (window, _) =>
-            {
-                var text = new StringBuilder(128);
-                SendMessageTimeout(window, 0x000D, text.Capacity, text, 2, 200, out _);
-                if (text.ToString().StartsWith("Shortcuts", StringComparison.Ordinal))
-                {
-                    heading = window;
-                    return false;
-                }
-                return true;
-            }, 0);
-            return heading != 0;
-        }, "Shortcuts drop heading");
-        return heading;
-    }
+    private static Task<nint> FindPinButton(nint shelf) =>
+        ControlMatching(shelf, (text, _) => text == "Add and pin", "Add and pin");
 
-    private static nint ShortcutsList(nint shelf) => ShelfLists(shelf).First();
+    private static nint ShelfList(nint shelf) => ShelfLists(shelf).First();
 
     private static nint[] ShelfLists(nint shelf)
     {
@@ -562,8 +546,9 @@ internal sealed partial class DesktopSmoke : ApplicationContext
                 lists.Add(window);
             return true;
         }, 0);
-        if (lists.Count < 2) throw new InvalidOperationException("Shelf lists have no native windows.");
-        return lists.OrderBy(window => WindowRectangle(window).Top).ToArray();
+        if (lists.Count == 0) throw new InvalidOperationException("The shelf has no native list.");
+        // The wide layout places the collection list to the right of the single shelf.
+        return lists.OrderBy(window => WindowRectangle(window).Left).ThenBy(window => WindowRectangle(window).Top).ToArray();
     }
 
     private static Point RowCenter(nint list, int index)

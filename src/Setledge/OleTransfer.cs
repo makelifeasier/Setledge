@@ -8,6 +8,26 @@ using FormsDataObject = System.Windows.Forms.IDataObject;
 
 namespace Setledge;
 
+// A window handle can be reused after the destination has closed.
+internal readonly record struct PasteDestination(nint Handle, uint ThreadId, uint ProcessId)
+{
+    internal static PasteDestination Capture(nint handle)
+    {
+        if (handle == 0) return default;
+        var thread = GetWindowThreadProcessId(handle, out var process);
+        return thread == 0 ? default : new(handle, thread, process);
+    }
+
+    internal bool IsCurrent => Handle != 0 && this == Capture(Handle);
+
+    internal PasteDestination ActivatedFrom(PasteDestination previous, bool reset) =>
+        previous.Handle != 0 && previous.ProcessId != Environment.ProcessId
+            ? previous : reset ? default : this;
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint window, out uint process);
+}
+
 internal static class OleTransfer
 {
     private const string Png = "PNG";
@@ -134,10 +154,12 @@ internal static class OleTransfer
         }
     }
 
-    internal static bool Paste(nint target, IReadOnlyList<ShelfItem> items)
+    internal static bool Paste(PasteDestination destination, IReadOnlyList<ShelfItem> items)
     {
+        if (!destination.IsCurrent) return false;
+        var target = destination.Handle;
         var data = Write(items);
-        if (data is null || target == 0 || !IsWindow(target))
+        if (data is null || !destination.IsCurrent)
             return false;
 
         if (IsIconic(target))
@@ -145,6 +167,7 @@ internal static class OleTransfer
 
         if (GetForegroundWindow() != target && !SetForegroundWindow(target))
             return false;
+        if (GetForegroundWindow() != target || !destination.IsCurrent) return false;
 
         try
         {
@@ -155,7 +178,7 @@ internal static class OleTransfer
             return false;
         }
 
-        if (GetForegroundWindow() != target)
+        if (GetForegroundWindow() != target || !destination.IsCurrent)
             return false;
 
         const ushort ControlKey = 0x11;
@@ -540,10 +563,6 @@ internal static class OleTransfer
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetForegroundWindow(nint hWnd);
-
-    [DllImport("user32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static extern bool IsWindow(nint hWnd);
 
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]

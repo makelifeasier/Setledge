@@ -35,10 +35,12 @@ Run the placement and edge commands separately in an interactive Windows desktop
 dotnet run --project .\tools\NativeDragSmoke -c Release -- <candidate-exe> --placement
 dotnet run --project .\tools\NativeDragSmoke -c Release -- <candidate-exe> --edge
 dotnet run --project .\tools\NativeDragSmoke -c Release -- <candidate-exe> --items
+dotnet run --project .\tools\NativeDragSmoke -c Release -- <candidate-exe> --floating
+dotnet run --project .\tools\NativeDragSmoke -c Release -- <candidate-exe> --collections
 ```
 
 Placement checks title drag, all eight resize directions, left/right docking, two restarts, and legacy pinned data. The edge check expects a narrow default rail to reveal a native Copy target before the full shelf, then stages and retrieves Unicode, PNG, and files. It also checks real dormant-rail click, a stationary native drop after expansion, continuation of the same OLE gesture from rail to shelf, and Escape cancellation. The usual drag/Chrome test follows the rail to the expanded shelf if the candidate implements a two-stage reveal.
 
 The `--items` mode performs a real right-click to open the item editor, cancels it, and then verifies a visible hover preview without accessing the clipboard.
 
-The additional `--floating` mode undocks the shelf with the mouse before exercising bidirectional Unicode, PNG and native file drops. `--collections` uses the collection UI to pack successive separate transfers, reorder, drag a file batch or individual native rows out, remove one file reference, and restart the pinned collection. Both modes isolate their own data.
+The additional `--floating` mode undocks the shelf with the mouse and drops Unicode, PNG and a native file batch onto the same list. It clicks each row pin, checks native drag-out, unpins the files, clears temporary items, undoes and verifies the remaining pins after restart. The edge, motion and browser scenarios also check direct pinning via the + button. `--collections` exercises the compact tabs and the wide split view in a single top-level window. It covers first drop, naming and pinning, successive transfers, the editor, reordering, batch drag-out, remove and undo, session-only versus pinned state after restart, and drag in both directions with detection enabled in split view. Both modes isolate their own data.

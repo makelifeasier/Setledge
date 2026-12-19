@@ -90,6 +90,7 @@ internal sealed class ShelfApplication : ApplicationContext
     private Screen _screen = Screen.FromPoint(Cursor.Position);
     private bool _external;
     private bool _placing;
+    private bool _repositionPending;
     private bool _open;
     private bool _manualOpen;
     private bool _retracting;
@@ -132,6 +133,8 @@ internal sealed class ShelfApplication : ApplicationContext
             _motion.Snap(255);
         };
         _shelf.PlacementFinished += FinishPlacement;
+        _shelf.WorkAreaChanged += QueueReposition;
+        _shelf.DpiChanged += (_, _) => QueueReposition();
         _shelf.HideRequested += () => HideShelf();
         _shelf.SettingsChanged += () =>
         {
@@ -161,11 +164,8 @@ internal sealed class ShelfApplication : ApplicationContext
         };
         _rail.ItemDropped += item =>
         {
-            var count = _store.Items.Count;
-            _store.Add(item, pinned: false);
-            if (_store.Items.Count == count) return false;
-            _shelf.Notify("Added from the edge drop strip.");
-            return true;
+            _shelf.ShowShelf();
+            return _shelf.Stage(item, false);
         };
 
         _hide.Tick += (_, _) =>
@@ -183,7 +183,7 @@ internal sealed class ShelfApplication : ApplicationContext
 
         var menu = new ContextMenuStrip();
         menu.Items.Add("Open shelf", null, (_, _) => OpenManually());
-        menu.Items.Add("Clear temporary shelf", null, (_, _) => _shelf.ClearTemporary());
+        menu.Items.Add("Clear temporary items", null, (_, _) => _shelf.ClearTemporary());
         menu.Items.Add("Add files", null, (_, _) => { OpenManually(); _shelf.AddPaths(false); });
         menu.Items.Add("Add folder", null, (_, _) => { OpenManually(); _shelf.AddPaths(true); });
         if (_integrated)
@@ -245,9 +245,7 @@ internal sealed class ShelfApplication : ApplicationContext
     {
         if (_closing || _placing) return;
         if (_store.Settings.Floating) screen = PreferredScreen();
-        var previous = NativeMethods.GetForegroundWindow();
-        if (previous != 0 && previous != _shelf.Handle && previous != _rail.Handle)
-            _shelf.PasteTarget = previous;
+        _shelf.RememberDestination(NativeMethods.GetForegroundWindow(), reset: !_open);
 
         var wasOpen = _open;
         var wasRetracting = _retracting;
@@ -269,7 +267,13 @@ internal sealed class ShelfApplication : ApplicationContext
             _motion.Snap(255);
 
         // Keep the strip available until the real drop target is on screen.
-        if (!_shelf.Visible) _shelf.Show();
+        if (!_shelf.Visible)
+        {
+            _shelf.Show();
+            // ShowWithoutActivation can leave the new target behind a topmost source.
+            // Raise it once, then keep the live strip above it until the cursor moves in.
+            NativeMethods.KeepDropTargetOnTop(_shelf.Handle);
+        }
         if (_external && _rail.IsDropStrip && _rail.Bounds.Contains(Cursor.Position))
             NativeMethods.KeepDropTargetOnTop(_rail.Handle);
         else
@@ -395,29 +399,40 @@ internal sealed class ShelfApplication : ApplicationContext
         if (_shelf.IsHandleCreated)
             NativeMethods.SetLayeredWindowAttributes(_shelf.Handle, 0, alpha, 2); // LWA_ALPHA.
     }
+    private void QueueReposition()
+    {
+        if (_closing || _repositionPending || !_shelf.IsHandleCreated) return;
+        _repositionPending = true;
+        if (_placing) return;
+        // Let WinForms finish resizing the controls before restoring monitor-relative bounds.
+        _shelf.BeginInvoke(RefreshPlacement);
+    }
+
+    private void RefreshPlacement()
+    {
+        if (_closing || _placing || !_repositionPending) return;
+        _repositionPending = false;
+        _screen = _external ? Screen.FromPoint(Cursor.Position) : PreferredScreen();
+        Position();
+    }
+
     private Rectangle DockBounds()
     {
-        var area = _screen.WorkingArea;
-        var settings = _store.Settings;
         var dpi = ShelfPlacement.Dpi(_screen);
-        if (settings.Floating && settings.FloatingWindows.TryGetValue(_screen.DeviceName, out var floating))
-            return ShelfPlacement.Restore(floating, area, dpi);
-
-        var preferred = _shelf.PreferredSizeAt(dpi);
-        var docked = settings.DockedWindows.TryGetValue(_screen.DeviceName, out var stored)
-            ? ShelfPlacement.Restore(stored, area, dpi)
-            : new Rectangle(area.Location, preferred);
-        var width = Math.Min(docked.Width, Math.Max(1, area.Width - 16));
-        var height = Math.Min(docked.Height, Math.Max(1, area.Height - 16));
-        var x = settings.DockEdge == "Left" ? area.Left : area.Right - width;
-        var y = stored is null ? Offset(area, height, margin: 8) : Math.Clamp(docked.Y, area.Top, area.Bottom - height);
-        return new Rectangle(x, y, width, height);
+        return ShelfPlacement.Resolve(_store.Settings, _screen.DeviceName, _screen.WorkingArea,
+            dpi, _shelf.PreferredSizeAt(dpi));
     }
 
     private void FinishPlacement(bool moved, bool changed)
     {
         _placing = false;
-        if (!changed || _closing) return;
+        if (_closing) return;
+        if (!changed)
+        {
+            RefreshPlacement();
+            return;
+        }
+        _repositionPending = false;
 
         var bounds = _shelf.Bounds;
         _screen = Screen.FromRectangle(bounds);
@@ -455,12 +470,6 @@ internal sealed class ShelfApplication : ApplicationContext
         var height = Math.Min(active ? ShelfPlacement.Pixels(110, dpi) : 116, area.Height);
         _rail.Bounds = ShelfPlacement.RailBounds(area, DockBounds().Top, width, height,
             left: _store.Settings.DockEdge == "Left");
-    }
-    private int Offset(Rectangle area, int height, int margin)
-    {
-        var max = Math.Max(margin, area.Height - height - margin);
-        var offset = _store.Settings.EdgeOffset < 0 ? (area.Height - height) / 2 : _store.Settings.EdgeOffset;
-        return area.Top + Math.Clamp(offset, margin, max);
     }
 
     private async Task ListenAsync(string name, CancellationToken stop)

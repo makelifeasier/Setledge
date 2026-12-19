@@ -1,6 +1,10 @@
 namespace Setledge;
 
-internal sealed record ShelfCollection(Guid Id, string Name, bool Pinned, List<ShelfItem> Items);
+internal sealed record ShelfCollection(Guid Id, string Name, bool Pinned, List<ShelfItem> Items)
+{
+    internal bool ContainsMember(ShelfItem item) => Items.Any(other => other.Id == item.Id ||
+        item.Paths.Length > 0 && other.Paths.Intersect(item.Paths, StringComparer.OrdinalIgnoreCase).Any());
+}
 
 internal sealed partial class ShelfStore
 {
@@ -78,6 +82,16 @@ internal sealed partial class ShelfStore
         UpdateCollection(groupId, collection => collection with
         {
             Items = collection.Items.Where(item => item.Id != itemId).ToList()
+        });
+
+    internal bool RestoreCollectionItem(Guid groupId, ShelfItem item, int index) =>
+        UpdateCollection(groupId, collection =>
+        {
+            // A file may have been dropped again while the undo action was visible.
+            if (collection.ContainsMember(item)) return collection;
+            var restored = new List<ShelfItem>(collection.Items);
+            restored.Insert(Math.Clamp(index, 0, restored.Count), item);
+            return collection with { Items = restored };
         });
 
     internal bool MoveCollectionItem(Guid groupId, Guid itemId, int direction)

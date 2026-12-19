@@ -27,10 +27,25 @@ internal readonly record struct ShelfPalette(
             catch (UnauthorizedAccessException) { }
         }
         return dark
-            ? new(Rgb(0x181D1B), Rgb(0x222925), Rgb(0x2A3832), Rgb(0xF0F3EE), Rgb(0xAFBDB5),
-                Rgb(0x394640), Rgb(0x81968C), Rgb(0xA4D7C6), Rgb(0x314C42), Rgb(0x2A3732), Rgb(0xFFC1C3))
-            : new(Rgb(0xF3F2ED), Rgb(0xFCFCF9), Rgb(0xE8EFE9), Rgb(0x192622), Rgb(0x52635C),
-                Rgb(0xDBE0D8), Rgb(0x75877E), Rgb(0x315F57), Rgb(0xDBEBE2), Rgb(0xE8EEE8), Rgb(0x983F46));
+            ? new(Rgb(0x181B20), Rgb(0x181B20), Rgb(0x242D31), Rgb(0xF2F5FA), Rgb(0xA9B6C5),
+                Rgb(0x30363F), Rgb(0x8192A6), Rgb(0x65DFCA), Rgb(0x1D4441), Rgb(0x252B34), Rgb(0xFF9A9F))
+            : new(Rgb(0xFFFFFF), Rgb(0xFFFFFF), Rgb(0xE5F5F1), Rgb(0x192636), Rgb(0x58677A),
+                Rgb(0xE4E9F0), Rgb(0x758397), Rgb(0x006E62), Rgb(0xD6F2EC), Rgb(0xF1F5F9), Rgb(0xB32F42));
+    }
+
+    internal Color Well => SystemInformation.HighContrast ? Window :
+        Window.GetBrightness() < .5f ? Rgb(0x22262D) : Rgb(0xF4F6F9);
+
+    internal (Color Ink, Color Fill) KindColors(ShelfGlyph kind)
+    {
+        if (SystemInformation.HighContrast) return (Text, Surface);
+        bool dark = Window.GetBrightness() < .5f;
+        return kind switch
+        {
+            ShelfGlyph.Text => dark ? (Rgb(0xB9B6FF), Rgb(0x322F4B)) : (Rgb(0x6650AF), Rgb(0xF0EDFC)),
+            ShelfGlyph.Stack => dark ? (Rgb(0xF2CA83), Rgb(0x403329)) : (Rgb(0x9A5B0A), Rgb(0xFFF3DB)),
+            _ => (Accent, PinnedSurface)
+        };
     }
 
     internal Color AccentText => Accent.GetBrightness() > .55f ? Rgb(0x172722) : Color.White;
@@ -80,12 +95,30 @@ internal static class ShelfVisual
     }
 }
 
-internal enum ShelfButtonStyle { Quiet, Accent, Solid }
+internal enum ShelfButtonStyle { Quiet, Accent, Solid, Tab }
 
 internal sealed class ShelfActionButton : Button
 {
     internal ShelfPalette Colors;
     internal ShelfButtonStyle Style;
+    internal ShelfGlyph Glyph;
+    internal bool Active;
+    internal bool DropTarget;
+    internal string? Caption;
+    internal Font? CountFont;
+    internal Color? Backdrop;
+
+    internal static ShelfActionButton IconButton(string name, ShelfGlyph glyph, Action action, ToolTip tips, string? hint = null)
+    {
+        var button = new ShelfActionButton
+        {
+            AccessibleName = name, Text = name, Glyph = glyph, Margin = Padding.Empty,
+            Size = new Size(32, 32), FlatStyle = FlatStyle.Flat, UseVisualStyleBackColor = false
+        };
+        tips.SetToolTip(button, hint ?? name);
+        button.Click += (_, _) => action();
+        return button;
+    }
     private bool _hovered;
     private bool _pressed;
 
@@ -128,27 +161,54 @@ internal sealed class ShelfActionButton : Button
 
     protected override void OnPaint(PaintEventArgs e)
     {
-        if (SystemInformation.HighContrast)
-        {
-            base.OnPaint(e);
-            return;
-        }
-
-        Color background = Parent?.BackColor ?? Colors.Window;
+        int Px(int value) => ShelfPlacement.Pixels(value, DeviceDpi);
+        var background = Backdrop ?? Parent?.BackColor ?? Colors.Window;
         e.Graphics.Clear(background);
         bool solid = Style == ShelfButtonStyle.Solid;
+        bool tab = Style == ShelfButtonStyle.Tab;
         var fill = !Enabled ? background
-            : _pressed ? Colors.Selected
+            : DropTarget || _pressed ? Colors.Selected
             : solid && !_hovered ? Colors.Accent
             : _hovered ? Colors.Hover
-            : Style == ShelfButtonStyle.Quiet ? background : Colors.PinnedSurface;
-        var text = !Enabled ? Colors.Muted
+            : Style == ShelfButtonStyle.Accent || (Active && !tab) ? Colors.PinnedSurface : background;
+        var text = !Enabled ? SystemInformation.HighContrast ? SystemColors.GrayText : Color.FromArgb(
+                (Colors.Muted.R + background.R) / 2, (Colors.Muted.G + background.G) / 2, (Colors.Muted.B + background.B) / 2)
             : solid && !_hovered && !_pressed ? Colors.AccentText
-            : Style == ShelfButtonStyle.Quiet ? Colors.Text : Colors.Accent;
-        Color? border = Focused && ShowFocusCues ? Colors.Control : null;
+            : Active || DropTarget || Style == ShelfButtonStyle.Accent ? Colors.Accent
+            : _hovered && Glyph is ShelfGlyph.Clear or ShelfGlyph.Remove ? Colors.Delete
+            : _hovered || Glyph == ShelfGlyph.None && !tab ? Colors.Text : Colors.Muted;
+        Color? border = Focused && ShowFocusCues || DropTarget ? Colors.Accent : null;
+        var bounds = Rectangle.Inflate(ClientRectangle, -1, -1);
         if (fill != background || border is not null)
-            ShelfVisual.FillRounded(e.Graphics, ClientRectangle, Math.Max(3, 7 * DeviceDpi / 96), fill, border);
-        TextRenderer.DrawText(e.Graphics, Text, Font, ClientRectangle, text,
+            ShelfVisual.FillRounded(e.Graphics, bounds, Px(7), fill, border);
+        if (Glyph != ShelfGlyph.None)
+        {
+            ShelfIcons.Draw(e.Graphics, Glyph, ShelfIcons.Center(ClientRectangle, Px(18)), text);
+            return;
+        }
+        if (tab)
+        {
+            const TextFormatFlags flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix;
+            int labelWidth = TextRenderer.MeasureText(e.Graphics, Text, Font, Size.Empty, flags).Width;
+            int left = Px(5);
+            TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(left, 0, labelWidth + 2, Height), text, flags);
+            int countWidth = Math.Max(Px(20), TextRenderer.MeasureText(e.Graphics, Caption, CountFont, Size.Empty, flags).Width + Px(10));
+            int h = Px(20);
+            var counter = new Rectangle(left + labelWidth + Px(8), (Height - h) / 2, countWidth, h);
+            if (counter.Right <= Width)
+            {
+                ShelfVisual.FillRounded(e.Graphics, counter, h / 2, Active ? Colors.PinnedSurface : Colors.Well);
+                TextRenderer.DrawText(e.Graphics, Caption, CountFont, counter, text, flags | TextFormatFlags.HorizontalCenter);
+            }
+            if (Active)
+            {
+                using var line = new SolidBrush(Colors.Accent);
+                e.Graphics.FillRectangle(line, left, Height - Px(2), Math.Min(Width, counter.Right) - left, Px(2));
+            }
+            return;
+        }
+        var caption = Caption ?? Text;
+        TextRenderer.DrawText(e.Graphics, caption, Font, ClientRectangle, text,
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine |
             TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
     }
@@ -269,7 +329,7 @@ internal sealed class ShelfPreferences : ShelfDialog
     private readonly CheckBox _login;
 
     internal ShelfPreferences(ShelfSettings settings, ShelfPalette palette)
-        : base("Setledge Preferences", "Save", palette, new Size(486, 390))
+        : base("Setledge Preferences", "Save", palette, new Size(466, 350))
     {
         _edge = Choice(["Left", "Right"], settings.DockEdge == "Left" ? 0 : 1);
         _theme = Choice(["Follow Windows", "Light", "Dark"], settings.Theme == "Light" ? 1 : settings.Theme == "Dark" ? 2 : 0);
@@ -296,21 +356,10 @@ internal sealed class ShelfPreferences : ShelfDialog
 
     private ComboBox Choice(string[] options, int selected)
     {
-        var control = new ComboBox
+        var control = new ShelfPicker
         {
-            DropDownStyle = ComboBoxStyle.DropDownList,
-            FlatStyle = FlatStyle.Flat,
-            DrawMode = DrawMode.OwnerDrawFixed,
-            ItemHeight = Font.Height + 4
-        };
-        control.DrawItem += (_, e) =>
-        {
-            if (e.Index < 0) return;
-            using var back = new SolidBrush(e.State.HasFlag(DrawItemState.Selected) ? Palette.Selected : Palette.Surface);
-            e.Graphics.FillRectangle(back, e.Bounds);
-            TextRenderer.DrawText(e.Graphics, control.GetItemText(control.Items[e.Index]), e.Font ?? Font,
-                e.Bounds, Palette.Text, TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis);
-            e.DrawFocusRectangle();
+            Palette = Palette, DropDownStyle = ComboBoxStyle.DropDownList,
+            FlatStyle = FlatStyle.Flat, ItemHeight = Font.Height + 8
         };
         control.Items.AddRange(options);
         control.SelectedIndex = selected;
@@ -429,4 +478,41 @@ internal sealed class ShelfFileGroup : ShelfDialog
     }
 
     internal string? PathToOpen => _paths.SelectedItem as string;
+}
+
+// Keep the Windows dropdown, keyboard search and accessibility tree. Paint the
+// closed field and menu rows from the same palette as the rest of the shelf.
+internal sealed class ShelfPicker : ComboBox
+{
+    internal ShelfPalette Palette;
+
+    internal ShelfPicker()
+    {
+        DrawMode = DrawMode.OwnerDrawFixed;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        int Px(int n) => ShelfPlacement.Pixels(n, DeviceDpi);
+        var bounds = ClientRectangle;
+        e.Graphics.Clear(Palette.Window);
+        ShelfVisual.FillRounded(e.Graphics, bounds, Px(7), Palette.Well, Focused ? Palette.Accent : null);
+        var name = Rectangle.FromLTRB(Px(10), 0, Math.Max(Px(10), Width - Px(30)), Height);
+        TextRenderer.DrawText(e.Graphics, Text, Font, name, Palette.Text, CellFlags);
+        ShelfIcons.Draw(e.Graphics, ShelfGlyph.Chevron,
+            new Rectangle(Width - Px(25), (Height - Px(16)) / 2, Px(16), Px(16)), Palette.Muted);
+    }
+
+    protected override void OnDrawItem(DrawItemEventArgs e)
+    {
+        if (e.Index < 0 || e.Index >= Items.Count) return;
+        using var fill = new SolidBrush((e.State & DrawItemState.Selected) != 0 ? Palette.Selected : Palette.Window);
+        e.Graphics.FillRectangle(fill, e.Bounds);
+        TextRenderer.DrawText(e.Graphics, GetItemText(Items[e.Index]), Font,
+            Rectangle.Inflate(e.Bounds, -6, 0), Palette.Text, CellFlags);
+    }
+
+    private const TextFormatFlags CellFlags = TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
+        TextFormatFlags.EndEllipsis | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding;
 }

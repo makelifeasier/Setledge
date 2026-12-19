@@ -21,25 +21,25 @@ public class LifecycleTests
         store.Add(new ShelfItem { Text = "north 1" }, false);
         store.Add(new ShelfItem { Text = "north 2" }, false);
         using var form = new ShelfWindow(store);
-        var list = (ListView)form.Controls.Find("TemporaryShelfList", true).Single();
-        var pinned = (ListView)form.Controls.Find("ShortcutsList", true).Single();
+        var list = (ListView)form.Controls.Find("ShelfItems", true).Single();
         var search = Descendants(form).OfType<TextBox>().Single(t => t.AccessibleName == "Search shelf");
         var handle = form.Handle;
         var rows = list.Handle;
-        var pins = pinned.Handle;
-        list.Items[1].Selected = true;
-        list.Items[1].Focused = true;
+        Assert.Single(Descendants(form).OfType<ListView>());
+        Assert.Equal(4, list.Items.Count);
+        list.Items[2].Selected = true;
+        list.Items[2].Focused = true;
         search.Text = "north";
-        Assert.Equal(2, list.Items.Count);
+        Assert.Equal(3, list.Items.Count);
         Assert.Equal("north 1", list.SelectedItems.Cast<ListViewItem>().Single().Text);
         Assert.Equal("north 1", list.FocusedItem?.Text);
         form.SelectAllVisible();
-        Assert.Equal(2, list.SelectedItems.Count);
-        Assert.Single(pinned.SelectedItems.Cast<ListViewItem>());
+        Assert.Equal(3, list.SelectedItems.Count);
+        Assert.Single(list.SelectedItems.Cast<ListViewItem>(), row => ((ShelfItem)row.Tag!).Pinned);
         search.Clear();
-        Assert.Equal(3, list.Items.Count);
-        Assert.Equal(2, list.SelectedItems.Count);
-        Assert.False(list.Items[0].Selected);
+        Assert.Equal(4, list.Items.Count);
+        Assert.Equal(3, list.SelectedItems.Count);
+        Assert.False(list.Items[1].Selected);
 
         static IEnumerable<Control> Descendants(Control parent) => parent.Controls.Cast<Control>()
             .SelectMany(child => new[] { child }.Concat(Descendants(child)));

@@ -16,7 +16,32 @@ internal sealed record WindowGeometry(int X, int Y, int Width, int Height);
 internal static class ShelfPlacement
 {
     internal static Screen FindScreen(string? name, Screen fallback) =>
-        Screen.AllScreens.FirstOrDefault(screen => screen.DeviceName == name) ?? fallback;
+        Screen.AllScreens.FirstOrDefault(screen => string.Equals(screen.DeviceName, name, StringComparison.OrdinalIgnoreCase)) ?? fallback;
+
+    internal static Rectangle Resolve(ShelfSettings settings, string monitor, Rectangle area, int dpi, Size preferred)
+    {
+        // When the saved display is missing, project its relative position onto the fallback
+        // work area without writing over either display's saved geometry.
+        var placements = settings.Floating ? settings.FloatingWindows : settings.DockedWindows;
+        var savedMonitor = settings.Floating ? settings.FloatingMonitor : settings.DockMonitor;
+        if (!placements.TryGetValue(monitor, out var saved) && savedMonitor is not null)
+            placements.TryGetValue(savedMonitor, out saved);
+
+        var restored = saved is null ? new Rectangle(area.Location, preferred) : Restore(saved, area, dpi);
+        int marginX = Math.Min(8, Math.Max(0, (area.Width - 1) / 2));
+        int marginY = Math.Min(8, Math.Max(0, (area.Height - 1) / 2));
+        int width = Math.Min(restored.Width, area.Width - marginX * 2);
+        int height = Math.Min(restored.Height, area.Height - marginY * 2);
+        if (settings.Floating)
+            return saved is not null ? restored : new Rectangle(area.Left + (area.Width - width) / 2,
+                area.Top + (area.Height - height) / 2, width, height);
+
+        int x = settings.DockEdge == "Left" ? area.Left : area.Right - width;
+        int offset = settings.EdgeOffset < 0 ? (area.Height - height) / 2 : settings.EdgeOffset;
+        int y = saved is null ? area.Top + Math.Clamp(offset, marginY, area.Height - height - marginY)
+            : Math.Clamp(restored.Top, area.Top, area.Bottom - height);
+        return new Rectangle(x, y, width, height);
+    }
 
     internal static Rectangle KeepVisible(Rectangle bounds, Rectangle area)
     {
@@ -73,6 +98,10 @@ internal sealed partial class ShelfWindow
     private const int NcCalculate = 0x0083;
     private const int NcHitTest = 0x0084;
     private const int NcLeftButtonDown = 0x00A1;
+    private const int ActivateWindow = 0x0006;
+    private const int DisplayChange = 0x007E;
+    private const int SettingChange = 0x001A;
+    private const int SetWorkArea = 0x002F;
     private const int Moving = 0x0216;
     private const int EnterSizeMove = 0x0231;
     private const int ExitSizeMove = 0x0232;
@@ -81,6 +110,7 @@ internal sealed partial class ShelfWindow
 
     internal event Action? PlacementStarted;
     internal event Action<bool, bool>? PlacementFinished;
+    internal event Action? WorkAreaChanged;
 
     internal Size PreferredSizeAt(int dpi) => new(
         ShelfPlacement.Pixels(400 + Math.Max(0, _store.Settings.FontSize - 13) * 14, dpi),
@@ -116,9 +146,10 @@ internal sealed partial class ShelfWindow
     }
     private void BeginTitleMove(object? sender, MouseEventArgs mouse)
     {
-        if (mouse.Button != MouseButtons.Left) return;
+        if (mouse.Button != MouseButtons.Left || sender is not Control source) return;
+        var start = source.PointToScreen(mouse.Location);
         ReleaseCapture();
-        SendMessage(Handle, NcLeftButtonDown, 2, 0); // HTCAPTION.
+        SendMessage(Handle, NcLeftButtonDown, 2, (start.X & 0xffff) | (start.Y << 16)); // HTCAPTION.
     }
 
     protected override CreateParams CreateParams
@@ -152,6 +183,8 @@ internal sealed partial class ShelfWindow
             message.Result = (nint)hit;
             return;
         }
+        if (message.Msg == ActivateWindow && (message.WParam.ToInt64() & 0xffff) != 0)
+            RememberDestination(message.LParam);
         if (message.Msg == EnterSizeMove)
         {
             _initialGeometry = Bounds;
@@ -161,6 +194,8 @@ internal sealed partial class ShelfWindow
         else if (message.Msg == Moving) _moved = true;
         base.WndProc(ref message);
         if (message.Msg == ExitSizeMove) PlacementFinished?.Invoke(_moved, Bounds != _initialGeometry);
+        if (message.Msg == DisplayChange || (message.Msg == SettingChange && message.WParam == SetWorkArea))
+            WorkAreaChanged?.Invoke();
     }
 
     [DllImport("user32.dll")] private static extern bool ReleaseCapture();

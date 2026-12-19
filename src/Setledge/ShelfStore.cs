@@ -63,10 +63,7 @@ internal sealed partial class ShelfStore : IDisposable
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly string _file;
     private readonly TimeSpan _retention;
-    private HashSet<string>? _pinnedPaths;
-    private HashSet<string>? _temporaryPaths;
-    private bool _batchingPins;
-    private bool _pinsChanged;
+    private HashSet<string>? _paths;
     private readonly Dictionary<Guid, DateTime> _expiry = [];
     private readonly System.Windows.Forms.Timer _timer = new();
     private List<(int Index, ShelfItem Item, DateTime Expires)> _undo = [];
@@ -113,34 +110,84 @@ internal sealed partial class ShelfStore : IDisposable
             }).ToList();
     }
 
-    internal void Add(ShelfItem item, bool pinned)
+    internal bool Add(ShelfItem item, bool pinned)
     {
         if (item.Paths.Length > 0)
         {
-            var known = pinned
-                ? _pinnedPaths ??= IndexPaths(true)
-                : _temporaryPaths ??= IndexPaths(false);
+            if (pinned) return PinPaths(item);
+            var known = _paths ??= Items.SelectMany(row => row.Paths).ToHashSet(StringComparer.OrdinalIgnoreCase);
             item.Paths = NormalizePaths(item.Paths).Where(known.Add).ToArray();
-            if (item.Paths.Length == 0) return;
-            if (!pinned && !Settings.GroupMultipleFiles && item.Paths.Length > 1)
+            if (item.Paths.Length == 0) return false;
+            if (!Settings.GroupMultipleFiles && item.Paths.Length > 1)
             {
                 Items.AddRange(item.Paths.Select(path => new ShelfItem { Paths = [path] }));
                 Changed?.Invoke();
-                return;
+                return true;
             }
         }
-        if (item.Png is null && item.Paths.Length == 0 &&
-            (string.IsNullOrWhiteSpace(item.Text) || Items.Any(existing => existing.Pinned == pinned && existing.Text == item.Text)))
-            return;
-        item.Pinned = pinned;
-        if (pinned)
+        else if (item.Png is null)
         {
-            Items.Insert(Items.FindLastIndex(entry => entry.Pinned) + 1, item);
-            NotifyPinChange();
-            return;
+            if (string.IsNullOrWhiteSpace(item.Text)) return false;
+            var existing = Items.FirstOrDefault(row => row.Text == item.Text);
+            if (existing is not null) return pinned && SetPinned(existing, true);
         }
+
+        if (pinned) return InsertPinned(item);
+        item.Pinned = false;
         Items.Add(item);
         Changed?.Invoke();
+        return true;
+    }
+
+    private bool PinPaths(ShelfItem incoming)
+    {
+        var pinned = Items.Where(row => row.Pinned).SelectMany(row => row.Paths)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        incoming.Paths = NormalizePaths(incoming.Paths).Where(pinned.Add).ToArray();
+        if (incoming.Paths.Length == 0) return false;
+        var staged = Items.FirstOrDefault(row => !row.Pinned &&
+            row.Paths.SequenceEqual(incoming.Paths, StringComparer.OrdinalIgnoreCase));
+        if (staged is not null) return SetPinned(staged, true);
+        return InsertPinned(incoming);
+    }
+
+    private bool InsertPinned(ShelfItem item)
+    {
+        item.Pinned = true;
+        Items.Insert(Items.FindLastIndex(row => row.Pinned) + 1, item);
+        if (!Save())
+        {
+            Items.Remove(item);
+            item.Pinned = false;
+            return false;
+        }
+
+        if (item.Paths.Length > 0)
+        {
+            RemoveTemporaryCopies(item.Paths.ToHashSet(StringComparer.OrdinalIgnoreCase));
+            _paths = null;
+            Schedule();
+        }
+        Changed?.Invoke();
+        return true;
+    }
+
+    // A pin can cover just part of a staged batch. Only remove the paths it covers.
+    private void RemoveTemporaryCopies(HashSet<string> files, HashSet<string>? text = null)
+    {
+        for (int i = Items.Count - 1; i >= 0 && !Items[i].Pinned; i--)
+        {
+            var other = Items[i];
+            if (other.Paths.Length != 0)
+            {
+                if (!other.Paths.Any(files.Contains)) continue;
+                other.Paths = other.Paths.Where(path => !files.Contains(path)).ToArray();
+                if (other.Paths.Length != 0) continue;
+            }
+            else if (other.Text is null || text?.Contains(other.Text) != true) continue;
+            _expiry.Remove(other.Id);
+            Items.RemoveAt(i);
+        }
     }
 
     private static IEnumerable<string> NormalizePaths(IEnumerable<string> paths)
@@ -154,54 +201,33 @@ internal sealed partial class ShelfStore : IDisposable
             yield return full;
         }
     }
-    private HashSet<string> IndexPaths(bool pinned) => Items.Where(item => item.Pinned == pinned)
-        .SelectMany(item => item.Paths).ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-    private void ResetPathIndex() => _pinnedPaths = _temporaryPaths = null;
+    internal bool SetPinned(ShelfItem item, bool value) => SetPinned([item], value);
 
-    internal void SetPinned(ShelfItem item, bool value)
+    internal bool SetPinned(IReadOnlyList<ShelfItem> items, bool value)
     {
-        if (item.Pinned == value) return;
-        if (value && item.Paths.Length > 0)
+        var affected = items.Where(item => item.Pinned != value).ToHashSet();
+        if (affected.Count == 0) return false;
+        var original = Items.ToArray();
+        Items.RemoveAll(affected.Contains);
+        if (Items.Count == original.Length) return false;
+        // Keep each original object, including its id, tags, file order and preview.
+        var moving = original.Where(affected.Contains).ToArray();
+        foreach (var item in moving) item.Pinned = value;
+        Items.InsertRange(Items.FindLastIndex(item => item.Pinned) + 1, moving);
+        if (!Save())
         {
-            Add(new ShelfItem { Paths = item.Paths, Name = item.Name, Group = item.Group, Tags = item.Tags }, true);
-            return;
+            foreach (var item in moving) item.Pinned = !value;
+            Items.Clear();
+            Items.AddRange(original);
+            return false;
         }
-        item.Pinned = value;
-        ResetPathIndex();
-        _expiry.Remove(item.Id);
-        NotifyPinChange();
-    }
-
-    internal void SetPinned(IReadOnlyList<ShelfItem> items, bool value)
-    {
-        _batchingPins = true;
-        try
-        {
-            foreach (var item in items) SetPinned(item, value);
-        }
-        finally
-        {
-            _batchingPins = false;
-            if (_pinsChanged)
-            {
-                _pinsChanged = false;
-                NotifyPinChange();
-            }
-        }
-    }
-
-    private void NotifyPinChange()
-    {
-        if (_batchingPins)
-        {
-            _pinsChanged = true;
-            return;
-        }
-        Save();
+        foreach (var item in moving) _expiry.Remove(item.Id);
         Schedule();
         Changed?.Invoke();
+        return true;
     }
+
     internal void Split(ShelfItem item)
     {
         var index = Items.IndexOf(item);
@@ -238,7 +264,7 @@ internal sealed partial class ShelfStore : IDisposable
         if (deleted.Count == 0) return;
         _undo = deleted;
         Items.RemoveAll(selected.Contains);
-        ResetPathIndex();
+        _paths = null;
         foreach (var entry in deleted) _expiry.Remove(entry.Item.Id);
         if (deleted.Any(entry => entry.Item.Pinned)) Save();
         Schedule();
@@ -248,14 +274,32 @@ internal sealed partial class ShelfStore : IDisposable
     internal bool Undo()
     {
         if (_undo.Count == 0) return false;
+        // If something was dropped again after deletion, keep the pinned reference.
+        var pins = _undo.Where(entry => entry.Item.Pinned).Select(entry => entry.Item).ToArray();
+        if (pins.Length != 0)
+            RemoveTemporaryCopies(pins.SelectMany(item => item.Paths).ToHashSet(StringComparer.OrdinalIgnoreCase),
+                pins.Select(item => item.Text).OfType<string>().ToHashSet(StringComparer.Ordinal));
+
+        var paths = Items.SelectMany(item => item.Paths).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var texts = Items.Select(item => item.Text).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        int boundary = Items.FindLastIndex(row => row.Pinned) + 1;
         foreach (var entry in _undo)
         {
-            Items.Insert(Math.Min(entry.Index, Items.Count), entry.Item);
-            if (entry.Expires > DateTime.UtcNow) _expiry[entry.Item.Id] = entry.Expires;
+            var item = entry.Item;
+            if (item.Paths.Length > 0)
+            {
+                item.Paths = item.Paths.Where(paths.Add).ToArray();
+                if (item.Paths.Length == 0) continue;
+            }
+            else if (item.Text is { } text && !texts.Add(text)) continue;
+            int index = item.Pinned ? Math.Min(entry.Index, boundary) : Math.Clamp(entry.Index, boundary, Items.Count);
+            Items.Insert(index, item);
+            if (item.Pinned) boundary++;
+            if (entry.Expires > DateTime.UtcNow) _expiry[item.Id] = entry.Expires;
         }
-        if (_undo.Any(entry => entry.Item.Pinned)) Save();
+        if (pins.Length != 0) Save();
         _undo.Clear();
-        ResetPathIndex();
+        _paths = null;
         Schedule();
         Changed?.Invoke();
         return true;
@@ -278,7 +322,7 @@ internal sealed partial class ShelfStore : IDisposable
         foreach (var id in expired) _expiry.Remove(id);
         if (Items.RemoveAll(item => !item.Pinned && expired.Contains(item.Id)) > 0)
         {
-            _temporaryPaths = null;
+            _paths = null;
             Changed?.Invoke();
         }
         Schedule();

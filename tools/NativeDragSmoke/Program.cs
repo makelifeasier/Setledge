@@ -101,7 +101,7 @@ internal static class Program
         var linkFile = OleTransfer.Write([new ShelfItem { Paths = [@"C:\fixture.url"] }])!;
         linkFile.SetData("UniformResourceLocatorW", false, new MemoryStream(Encoding.Unicode.GetBytes(BrowserImageData.Url + "\0")));
         Check(OleTransfer.Read(linkFile)?.Paths.SequenceEqual([@"C:\fixture.url"]) == true, "Real URL shortcut file keeps its path");
-        Check(!OleTransfer.Paste(0, [new ShelfItem { Text = Text }]), "Paste declines a missing target");
+        Check(!OleTransfer.Paste(default, [new ShelfItem { Text = Text }]), "Paste declines a missing target");
 
         using var control = new Control();
         using var watcher = new DragWatcher(control, _ => { }, () => { }, _ => { }, () => false);

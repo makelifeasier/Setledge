@@ -68,16 +68,21 @@ public sealed class RegressionTests
     });
 
     [Fact]
-    public void PinFilesCopiesReferenceAndDeleteUndoNeverTouchesOriginal() => WithStore((store, root) =>
+    public void PinFileInPlaceAndDeleteUndoNeverTouchesOriginal() => WithStore((store, root) =>
     {
         var target = Path.Combine(root, "保留.txt");
         File.WriteAllText(target, "original");
-        var item = new ShelfItem { Paths = [target] };
+        var item = new ShelfItem { Paths = [target], Tags = "keep" };
+        var temporary = new ShelfItem { Text = "separate note" };
+        store.Add(temporary, false);
         store.Add(item, false);
         store.SetPinned(item, true);
         Assert.Equal(2, store.Items.Count);
         var pinned = Assert.Single(store.Items, entry => entry.Pinned);
-        store.Remove([item, pinned]);
+        Assert.Same(item, pinned);
+        Assert.Same(item, store.Items[0]);
+        Assert.Equal("keep", pinned.Tags);
+        store.Remove([temporary, pinned]);
         Assert.Empty(store.Items);
         Assert.Equal("original", File.ReadAllText(target));
         Assert.True(store.Undo());
@@ -148,6 +153,31 @@ public sealed class RegressionTests
         Assert.Contains(canceled, store.Items);
         Assert.Contains(pinned, store.Items);
     });
+    [Fact]
+    public void ReenteringAnOpenShelfFromAnotherAppReplacesThePasteDestination()
+    {
+        var first = new PasteDestination(10, 5, (uint)Environment.ProcessId + 1);
+        var second = new PasteDestination(11, 7, (uint)Environment.ProcessId + 2);
+        var editor = new PasteDestination(12, 8, (uint)Environment.ProcessId);
+        var destination = first.ActivatedFrom(second, reset: false);
+        Assert.Equal(second, destination);
+        Assert.Equal(second, destination.ActivatedFrom(editor, reset: false));
+        Assert.Equal(default, destination.ActivatedFrom(default, reset: true));
+    }
+
+    [Fact]
+    public void PasteDeclinesAClosedWindowOrReusedHandleBeforeTouchingTheClipboard() => Sta(() =>
+    {
+        using var window = new Form();
+        var target = PasteDestination.Capture(window.Handle);
+        Assert.True(target.IsCurrent);
+        Assert.False(OleTransfer.Paste(target with { ProcessId = target.ProcessId + 1 }, [new ShelfItem { Text = "blocked" }]));
+        Assert.False(OleTransfer.Paste(target with { ThreadId = target.ThreadId + 1 }, [new ShelfItem { Text = "blocked" }]));
+        window.Dispose();
+        Assert.False(target.IsCurrent);
+        Assert.False(OleTransfer.Paste(target, [new ShelfItem { Text = "blocked" }]));
+    });
+
     internal static void WithStore(Action<ShelfStore, string> action) => Sta(() =>
     {
         var root = Directory.CreateTempSubdirectory("DropShelf-tests-").FullName;

@@ -169,6 +169,11 @@ internal sealed class DragWatcher : IDisposable
         if (_gesture != gesture || !_buttonDown || _internalDrag())
             return;
 
+        // The probe is for drags from other apps. Never put it above our own
+        // tabs, controls or resize handles while a press becomes a gesture.
+        GetWindowThreadProcessId(WindowFromPoint(_press), out var source);
+        if (source == (uint)Environment.ProcessId) return;
+
         var desktop = SystemInformation.VirtualScreen;
         if (SetWindowPos(_window.Handle, -1, desktop.X, desktop.Y, desktop.Width, desktop.Height, NoActivate | Show))
         {
@@ -354,6 +359,12 @@ internal sealed class DragWatcher : IDisposable
 
     [DllImport("user32.dll")]
     private static extern nint CallNextHookEx(nint hook, int code, nint message, nint data);
+
+    [DllImport("user32.dll")]
+    private static extern nint WindowFromPoint(Point point);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(nint window, out uint process);
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
     private static extern nint GetModuleHandle(string? moduleName);
